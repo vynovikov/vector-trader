@@ -1,0 +1,3705 @@
+# tests/test_trade_engine_fsm_flexmock_fn.py
+from datetime import datetime
+from typing import Any, Dict, List, cast
+
+import pytest
+from flexmock import flexmock
+
+from domain.models.candle import Candle
+from domain.models.category import Category
+from domain.models.nearest_neighbor import NearestNeighbor
+from domain.models.order import Order
+from domain.models.segment import Segment
+from domain.types.action import Action
+from domain.types.direction import Direction
+from domain.types.payload import Payload
+from services.counter_operator.counter_operator import CounterOperatorImpl
+from services.order_operator.reversal_order_operator import ReversalOrderOperator
+from services.parameters_store.parameters_store import ParametersStoreImpl
+from services.payload_operator.reversal_payload_operator import ReversalPayloadOperator
+from services.plotter.plotter import Plotter
+from services.repository.interface import Repository
+from services.trade_engine import TradeEngineFSM
+from services.window_operator.window_operator import WindowOperatorImpl
+
+handle_test_cases: List[Dict[str, Any]] = [
+    {
+        "name": "0. Not_ready -> not_ready",
+        "last_id": 10,
+        "neighbor_limit": 4,
+        "initial_candles": [
+            Candle(high=97, low=93, open=96, close=94, volume=1000),
+            Candle(high=96.5, low=94, open=95, close=96, volume=1000),
+            Candle(high=97, low=93, open=96, close=94, volume=1000),
+            Candle(high=96.5, low=94, open=95, close=96, volume=1000),
+        ],
+        "candle": Candle(high=97, low=93, open=96, close=94, volume=1000),
+        "expected_states": ["not_ready"],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.NONE, entry=0, sl=0, tp=0),
+        "expected_payload": Payload(),
+        "expected_total": 0.0,
+    },
+    {
+        "name": "1. Not_ready -> off_market",
+        "last_id": 10,
+        "neighbor_limit": 4,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.6, low=100.5, open=100.58, close=100.55, volume=1000),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.6, low=100.4, open=100.58, close=100.48, volume=1000),
+            Candle(
+                high=100.7,
+                low=100.4,
+                open=100.48,
+                close=100.65,
+                volume=1000,
+                close_time=datetime.now(),
+            ),
+        ],
+        "candle": Candle(high=100.7, low=100.5, open=100.65, close=100.55, volume=1000),
+        "expected_states": ["not_ready", "off_market"],
+        "expectations": [],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.NONE, entry=0, sl=0, tp=0),
+        "expected_payload": Payload(),
+        "expected_total": 0.0,
+    },
+    {
+        "name": "2. Not_ready -> on_market_uptrend",
+        "last_id": 10,
+        "neighbor_limit": 4,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.7, low=100.5, open=100.58, close=100.68, volume=1008),
+            Candle(high=100.8, low=100.6, open=100.68, close=100.78, volume=1009),
+            Candle(high=100.9, low=100.7, open=100.78, close=100.85, volume=1011),
+            Candle(high=101, low=100.8, open=100.85, close=100.95, volume=1012),
+        ],
+        "candle": Candle(high=101.4, low=100.9, open=100.95, close=101.2, volume=1013),
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=4)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(
+                            category=Category.BULL,
+                        ),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                ]
+            )
+            .times(1),
+        ],
+        "expected_states": ["not_ready", "on_market_uptrend"],
+        "expected_pre": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+        ],
+        "expected_trend": [
+            Candle(high=100.7, low=100.5, open=100.58, close=100.68, volume=1008),
+            Candle(high=100.8, low=100.6, open=100.68, close=100.78, volume=1009),
+            Candle(high=100.9, low=100.7, open=100.78, close=100.85, volume=1011),
+            Candle(high=101, low=100.8, open=100.85, close=100.95, volume=1012),
+            Candle(high=101.4, low=100.9, open=100.95, close=101.2, volume=1013),
+        ],
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(
+            action=Action.BUY, entry=100.78, sl=100.6, tp=float("inf")
+        ),
+        "expected_payload": Payload(direction=Direction.UP, sl=0.18, tp=0.62),
+        "expected_total": 0.0,
+    },
+    {
+        "name": "3. Not_ready -> on_market_uptrend -> SL triggered",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(
+                high=100.5,
+                low=100.4,
+                open=100.45,
+                close=100.48,
+                volume=1000,
+                close_time=datetime(2025, 1, 1, 0, 0),
+            ),
+            Candle(
+                high=100.4,
+                low=100.3,
+                open=100.55,
+                close=100.58,
+                volume=1001,
+                close_time=datetime(2025, 1, 1, 0, 5),
+            ),
+            Candle(
+                high=100.6,
+                low=100.2,
+                open=100.45,
+                close=100.48,
+                volume=1002,
+                close_time=datetime(2025, 1, 1, 0, 10),
+            ),
+            Candle(
+                high=100.6,
+                low=100.5,
+                open=100.55,
+                close=100.58,
+                volume=1003,
+                close_time=datetime(2025, 1, 1, 0, 15),
+            ),
+            Candle(
+                high=100.5,
+                low=100.4,
+                open=100.45,
+                close=100.48,
+                volume=1004,
+                close_time=datetime(2025, 1, 1, 0, 20),
+            ),
+            Candle(
+                high=100.4,
+                low=100.3,
+                open=100.55,
+                close=100.58,
+                volume=1005,
+                close_time=datetime(2025, 1, 1, 0, 25),
+            ),
+            Candle(
+                high=100.7,
+                low=100.6,
+                open=100.45,
+                close=100.48,
+                volume=1006,
+                close_time=datetime(2025, 1, 1, 0, 30),
+            ),
+            Candle(
+                high=100.6,
+                low=100.5,
+                open=100.55,
+                close=100.58,
+                volume=1007,
+                close_time=datetime(2025, 1, 1, 0, 35),
+            ),
+            Candle(
+                high=100.7,
+                low=100.5,
+                open=100.58,
+                close=100.68,
+                volume=1008,
+                close_time=datetime(2025, 1, 1, 0, 40),
+            ),
+            Candle(
+                high=100.8,
+                low=100.6,
+                open=100.68,
+                close=100.78,
+                volume=1009,
+                close_time=datetime(2025, 1, 1, 0, 45),
+            ),
+            Candle(
+                high=100.9,
+                low=100.7,
+                open=100.78,
+                close=100.85,
+                volume=1010,
+                close_time=datetime(2025, 1, 1, 0, 50),
+            ),
+            Candle(
+                high=101,
+                low=100.6,
+                open=100.85,
+                close=100.95,
+                volume=1011,
+                close_time=datetime(2025, 1, 1, 0, 55),
+            ),
+        ],
+        "candle": Candle(
+            high=101.4,
+            low=100.9,
+            open=100.95,
+            close=101.2,
+            volume=1012,
+            close_time=datetime(2025, 1, 1, 2, 00),
+        ),
+        "avg_candle_len": 1.5,
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_states": ["not_ready", "on_market_uptrend", "off_market_cooldown"],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 11,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": -0.18,
+    },
+    {
+        "name": "4. Not_ready -> on_market_uptrend -> Trend ended with profit",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(
+                high=100.7,
+                low=100.5,
+                open=100.58,
+                close=100.68,
+                volume=1008,
+                close_time=datetime(2025, 1, 1, 0, 0),
+            ),
+            Candle(
+                high=100.8,
+                low=100.6,
+                open=100.68,
+                close=100.78,
+                volume=1009,
+                close_time=datetime(2025, 1, 1, 0, 5),
+            ),
+            Candle(
+                high=100.9,
+                low=100.7,
+                open=100.78,
+                close=100.85,
+                volume=1010,
+                close_time=datetime(2025, 1, 1, 0, 10),
+            ),
+            Candle(
+                high=101.4,
+                low=100.7,
+                open=100.85,
+                close=101.35,
+                volume=1011,
+                close_time=datetime(2025, 1, 1, 0, 15),
+            ),
+            Candle(
+                high=102.2,
+                low=101.3,
+                open=101.35,
+                close=102,
+                volume=1012,
+                close_time=datetime(2025, 1, 1, 0, 20),
+            ),
+            Candle(
+                high=103.2,
+                low=100.9,
+                open=102,
+                close=103,
+                volume=1013,
+                close_time=datetime(2025, 1, 1, 0, 25),
+            ),
+        ],
+        "candle": Candle(
+            high=103.2,
+            low=102.6,
+            open=103,
+            close=102.8,
+            volume=1014,
+            close_time=datetime(2025, 1, 1, 0, 30),
+        ),
+        "avg_candle_len": 0.7,
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.UP,
+                    sl=0.18000000000000682,
+                    tp=2.4200000000000017,
+                ),
+            )
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_states": ["not_ready", "on_market_uptrend", "off_market_cooldown"],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 2.02,
+    },
+    {
+        "name": "5. Not_ready -> on_market_uptrend -> Trend ended with loss",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(
+                high=100.6,
+                low=100.5,
+                open=100.55,
+                close=100.58,
+                volume=1007,
+                close_time=datetime(2025, 1, 1, 0, 0),
+            ),
+            Candle(
+                high=100.7,
+                low=100.5,
+                open=100.58,
+                close=100.68,
+                volume=1008,
+                close_time=datetime(2025, 1, 1, 0, 5),
+            ),
+            Candle(
+                high=100.8,
+                low=100.6,
+                open=100.68,
+                close=100.78,
+                volume=1009,
+                close_time=datetime(2025, 1, 1, 0, 10),
+            ),
+            Candle(
+                high=101.1,
+                low=100.7,
+                open=100.78,
+                close=101,
+                volume=1010,
+                close_time=datetime(2025, 1, 1, 0, 15),
+            ),
+            Candle(
+                high=101.4,
+                low=100.9,
+                open=101,
+                close=101.35,
+                volume=1011,
+                close_time=datetime(2025, 1, 1, 0, 20),
+            ),
+            Candle(
+                high=102.2,
+                low=101.3,
+                open=101.35,
+                close=102,
+                volume=1012,
+                close_time=datetime(2025, 1, 1, 0, 25),
+            ),
+            Candle(
+                high=103.2,
+                low=100.9,
+                open=102,
+                close=103,
+                volume=1013,
+                close_time=datetime(2025, 1, 1, 0, 30),
+            ),
+        ],
+        "candle": Candle(
+            high=103.2,
+            low=100.66,
+            open=103,
+            close=100.66,
+            volume=1014,
+            close_time=datetime(2025, 1, 1, 0, 35),
+        ),
+        "avg_candle_len": 0.7,
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_states": ["not_ready", "on_market_uptrend", "off_market_cooldown"],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 0,
+    },
+    {
+        "name": "5. Not_ready -> on_market_downtrend",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.7, low=100.4, open=100.58, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.38, volume=1009),
+            Candle(high=100.4, low=100.2, open=100.38, close=100.28, volume=1010),
+            Candle(high=100.4, low=100.1, open=100.28, close=100.18, volume=1011),
+        ],
+        "candle": Candle(high=100.3, low=100, open=100.18, close=100.08, volume=1012),
+        "avg_candle_len": 1.5,
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                ]
+            )
+            .times(1),
+        ],
+        "expected_states": ["not_ready", "on_market_downtrend"],
+        "expected_pre": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+        ],
+        "expected_trend": [
+            Candle(high=100.7, low=100.4, open=100.58, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.38, volume=1009),
+            Candle(high=100.4, low=100.2, open=100.38, close=100.28, volume=1010),
+            Candle(high=100.4, low=100.1, open=100.28, close=100.18, volume=1011),
+            Candle(high=100.3, low=100, open=100.18, close=100.08, volume=1012),
+        ],
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.SELL, entry=100.38, sl=100.5, tp=0),
+        "expected_payload": Payload(direction=Direction.DOWN, sl=0.12, tp=0.38),
+        "expected_total": 0.0,
+    },
+    {
+        "name": "6. Not_ready -> on_market_uptrend -> SL triggered",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.7, low=100.4, open=100.58, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.38, volume=1009),
+            Candle(high=100.4, low=100.2, open=100.38, close=100.28, volume=1010),
+            Candle(high=100.5, low=100.1, open=100.28, close=100.18, volume=1011),
+        ],
+        "candle": Candle(high=100.3, low=100, open=100.18, close=100.28, volume=1012),
+        "avg_candle_len": 1.5,
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_states": ["not_ready", "on_market_downtrend", "off_market_cooldown"],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 11,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": -0.12,
+    },
+    {
+        "name": "7. Not_ready -> on_market_uptrend -> Trend ended with profit",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.7, low=100.4, open=100.58, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.38, volume=1009),
+            Candle(high=100.4, low=100.2, open=100.38, close=100.28, volume=1010),
+            Candle(high=100.3, low=100.1, open=100.28, close=100.18, volume=1011),
+            Candle(high=100.2, low=99.6, open=100.18, close=99.68, volume=1012),
+            Candle(high=99.8, low=99.1, open=99.68, close=99.18, volume=1013),
+        ],
+        "candle": Candle(high=99.4, low=99.1, open=99.18, close=99.28, volume=1012),
+        "avg_candle_len": 0.3,
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.DOWN,
+                    sl=0.12000000000000455,
+                    tp=1.2800000000000011,
+                ),
+            )
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_states": ["not_ready", "on_market_downtrend", "off_market_cooldown"],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 1.1,
+    },
+    {
+        "name": "8. Not_ready -> on_market_downtrend -> Trend ended with loss",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.7, low=100.4, open=100.58, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.38, volume=1009),
+            Candle(high=100.4, low=100.2, open=100.38, close=100.28, volume=1010),
+            Candle(high=100.3, low=100.1, open=100.28, close=100.18, volume=1011),
+            Candle(high=100.2, low=99.6, open=100.18, close=99.68, volume=1012),
+            Candle(high=99.8, low=99.1, open=99.68, close=99.18, volume=1013),
+        ],
+        "candle": Candle(high=99.4, low=99.1, open=99.18, close=100.4, volume=1012),
+        "avg_candle_len": 1.5,
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_states": ["not_ready", "on_market_downtrend", "off_market_cooldown"],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": -0.02,
+    },
+    {
+        "name": "9. Not_ready -> on_market_downtrend. No candles are on on_market state",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1001),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1002),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1003),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1004),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1005),
+            Candle(high=100.5, low=100.3, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.38, volume=1007),
+            Candle(high=100.4, low=99, open=100.38, close=99.5, volume=1008),
+            Candle(high=100, low=98.5, open=99.5, close=99, volume=1009),
+        ],
+        "candle": Candle(high=99.5, low=98, open=99, close=98.5, volume=1010),
+        "avg_candle_len": 1.5,
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.UP, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_states": ["not_ready", "on_market", "on_market_downtrend"],
+        "expected_pre": [
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1001),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1002),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1003),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1004),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1005),
+            Candle(high=100.5, low=100.3, open=100.45, close=100.48, volume=1006),
+        ],
+        "expected_trend": [
+            Candle(high=100.5, low=100.3, open=100.48, close=100.38, volume=1007),
+            Candle(high=100.4, low=99, open=100.38, close=99.5, volume=1008),
+            Candle(high=100, low=98.5, open=99.5, close=99, volume=1009),
+            Candle(high=99.5, low=98, open=99, close=98.5, volume=1010),
+        ],
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.SELL, entry=100.48, tp=94.48, sl=100.88),
+        "expected_payload": Payload(direction=Direction.DOWN),
+        "expected_total": 0.0,
+    },
+    {
+        "name": "10. Not_ready -> on_market_uptrend. Two candles are on on_market state",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1001),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1002),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1003),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1004),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1005),
+            Candle(high=100.5, low=100.3, open=100.45, close=100.55, volume=1006),
+            Candle(high=100.7, low=100.5, open=100.55, close=100.6, volume=1007),
+            Candle(high=100.8, low=100.55, open=100.6, close=100.75, volume=1008),
+            Candle(high=101.3, low=100.6, open=100.75, close=101.15, volume=1009),
+        ],
+        "candle": Candle(high=102.5, low=101, open=101.15, close=102, volume=1010),
+        "avg_candle_len": 1.5,
+        "expected_states": ["not_ready", "on_market", "on_market_uptrend"],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.DOWN,
+                    tp=6,
+                    sl=0.29999999999999716,
+                ),
+            )
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [
+            Candle(high=100.6, low=100.2, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1001),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1002),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1003),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1004),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1005),
+            Candle(high=100.5, low=100.3, open=100.45, close=100.55, volume=1006),
+        ],
+        "expected_trend": [
+            Candle(high=100.7, low=100.5, open=100.55, close=100.6, volume=1007),
+            Candle(high=100.8, low=100.55, open=100.6, close=100.75, volume=1008),
+            Candle(high=101.3, low=100.6, open=100.75, close=101.15, volume=1009),
+            Candle(high=102.5, low=101, open=101.15, close=102, volume=1010),
+        ],
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.BUY, entry=100.55, tp=106.55, sl=100.15),
+        "expected_payload": Payload(direction=Direction.UP),
+        "expected_total": 0.0,
+    },
+    {
+        "name": "11. Not_ready -> on_market_downtrend. No candles are on on_market state",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.25, close=100.05, volume=1011),
+            Candle(high=100.2, low=99.6, open=100.05, close=99.7, volume=1012),
+        ],
+        "candle": Candle(high=100.1, low=98.6, open=99.05, close=98.7, volume=1013),
+        "avg_candle_len": 1.5,
+        "expected_states": ["not_ready", "on_market", "on_market_downtrend"],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+        ],
+        "expected_trend": [
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.25, close=100.05, volume=1011),
+            Candle(high=100.2, low=99.6, open=100.05, close=99.7, volume=1012),
+            Candle(high=100.1, low=98.6, open=99.05, close=98.7, volume=1013),
+        ],
+        "expected_order": Order(action=Action.SELL, entry=100.35, sl=102.35, tp=92.35),
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 0,
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.SELL, entry=100.35, tp=94.35, sl=100.75),
+        "expected_payload": Payload(direction=Direction.DOWN),
+        "expected_total": 0.0,
+    },
+    {
+        "name": "12. Not_ready -> on_market_downtrend. Two candles are on on_market state",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1010),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1011),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1012),
+            Candle(high=100.3, low=100, open=100.25, close=100.05, volume=1013),
+            Candle(high=100.2, low=99.6, open=100.05, close=99.7, volume=1014),
+        ],
+        "candle": Candle(high=100.1, low=98.6, open=99.05, close=98.7, volume=1015),
+        "avg_candle_len": 1.5,
+        "expected_states": ["not_ready", "on_market", "on_market_downtrend"],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1010),
+        ],
+        "expected_trend": [
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1011),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1012),
+            Candle(high=100.3, low=100, open=100.25, close=100.05, volume=1013),
+            Candle(high=100.2, low=99.6, open=100.05, close=99.7, volume=1014),
+            Candle(high=100.1, low=98.6, open=99.05, close=98.7, volume=1015),
+        ],
+        "expected_order": Order(action=Action.SELL, entry=100.35, sl=102.35, tp=92.35),
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.SELL, entry=100.35, tp=94.35, sl=100.75),
+        "expected_payload": Payload(direction=Direction.DOWN),
+        "expected_total": 0.0,
+    },
+    {
+        "name": "13. On_market_downtrend more trend candles. SL is not triggered.",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.25, close=100.05, volume=1011),
+            Candle(high=100.2, low=99.6, open=100.05, close=99.7, volume=1012),
+            Candle(high=100.1, low=98, open=99.7, close=98.5, volume=1013),
+        ],
+        "candle": Candle(high=100, low=97, open=98.5, close=97.5, volume=1014),
+        "avg_candle_len": 1.5,
+        "expected_states": ["not_ready", "on_market", "on_market_downtrend"],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.4),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+        ],
+        "expected_trend": [
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.25, close=100.05, volume=1011),
+            Candle(high=100.2, low=99.6, open=100.05, close=99.7, volume=1012),
+            Candle(high=100.1, low=98, open=99.7, close=98.5, volume=1013),
+            Candle(high=100, low=97, open=98.5, close=97.5, volume=1014),
+        ],
+        "expected_order": Order(action=Action.SELL, entry=100.35, sl=102.35, tp=92.35),
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.SELL, entry=100.35, tp=94.35, sl=100.75),
+        "expected_payload": Payload(direction=Direction.DOWN),
+        "expected_total": 0.0,
+    },
+    {
+        "name": "14. On_market -> off_market_cooldown. SL is triggered on the first candle on on_market state",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.65, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.6, low=100, open=100.15, close=100.5, volume=1011),
+            Candle(high=100.55, low=99.6, open=100.5, close=99.7, volume=1012),
+            Candle(high=100, low=98, open=99.7, close=99.8, volume=1013),
+        ],
+        "candle": Candle(high=100, low=98, open=99.8, close=98.5, volume=1014),
+        "avg_candle_len": 1.5,
+        "expected_states": ["not_ready", "on_market", "off_market_cooldown"],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.4),
+                        score=0.9,
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                        score=0.89,
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                        score=0.85,
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                        score=0.7,
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                        score=0.8,
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                        score=0.6,
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 10,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": -0.4,
+    },
+    {
+        "name": "15. On_market -> off_market_cooldown. SL is triggered on the second candle on on_market state",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.65, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(high=100.2, low=99.6, open=100.05, close=100.1, volume=1012),
+            Candle(high=100.1, low=98, open=100.1, close=99.5, volume=1013),
+        ],
+        "candle": Candle(high=100.1, low=99, open=99.5, close=99.7, volume=1014),
+        "avg_candle_len": 1.5,
+        "expected_states": ["not_ready", "on_market", "off_market_cooldown"],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                        score=0.9,
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                        score=0.89,
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                        score=0.85,
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                        score=0.8,
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                        score=0.7,
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                        score=0.6,
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 9,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": -0.3,
+    },
+    {
+        "name": "16. On_market_downtrend -> off_market_cooldown. SL is triggered on the any later candle on on_market state",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(high=100.65, low=99.6, open=100.2, close=99.7, volume=1012),
+            Candle(high=100.1, low=98, open=99.7, close=99.8, volume=1013),
+        ],
+        "candle": Candle(high=100, low=97, open=99.8, close=99, volume=1014),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "on_market_downtrend",
+            "off_market_cooldown",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                        score=0.9,
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                        score=0.89,
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                        score=0.85,
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                        score=0.8,
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                        score=0.7,
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                        score=0.6,
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(2),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 10,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": -0.3,
+    },
+    {
+        "name": "17. On_market_uptrend -> off_market_cooldown. SL is triggered on the any later candle on on_market state",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.7, low=100.1, open=100.35, close=100.6, volume=1010),
+            Candle(high=100.8, low=100.4, open=100.6, close=100.7, volume=1011),
+            Candle(high=101.5, low=100.05, open=100.7, close=101, volume=1012),
+            Candle(high=101.1, low=100.3, open=101, close=100.5, volume=1013),
+        ],
+        "candle": Candle(high=101.5, low=100.3, open=100.5, close=101, volume=1014),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "on_market_uptrend",
+            "off_market_cooldown",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.3),
+                        score=0.9,
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                        score=0.89,
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                        score=0.85,
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                        score=0.8,
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.5),
+                        score=0.7,
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                        score=0.6,
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(2),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 10,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": -0.3,
+    },
+    {
+        "name": "18. On_market_downtrend -> off_market_downtrend. SL is triggered",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(high=100.65, low=99.6, open=100.05, close=99.7, volume=1012),
+            Candle(high=100.1, low=98, open=99.7, close=98.5, volume=1013),
+        ],
+        "candle": Candle(high=100, low=97, open=98.5, close=97.5, volume=1014),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "on_market_downtrend",
+            "off_market_cooldown",
+            "off_market_downtrend",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(3),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(2),
+        ],
+        "expected_pre": [
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(
+                high=100.65,
+                low=99.6,
+                open=100.05,
+                close=99.7,
+                volume=1012,
+                is_sl_triggered=True,
+            ),
+        ],
+        "expected_trend": [
+            Candle(high=100.1, low=98, open=99.7, close=98.5, volume=1013),
+            Candle(high=100, low=97, open=98.5, close=97.5, volume=1014),
+        ],
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 10,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.DOWN, sl=0.4, tp=2.7),
+        "expected_total": -0.3,
+    },
+    {
+        "name": "19. On_market -> off_market_cooldown. TP is reached",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.2, volume=1011),
+            Candle(high=100.2, low=95, open=100.2, close=96, volume=1012),
+            Candle(high=98, low=95, open=96, close=97, volume=1013),
+        ],
+        "candle": Candle(high=98, low=93, open=97, close=97, volume=1014),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "off_market_cooldown",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.DOWN,
+                    tp=6,
+                    sl=0.29999999999999716,
+                ),
+            )
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(action=Action.MONITOR, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 6,
+    },
+    {
+        "name": "20. On_market -> off_market_downtrend. TP is reached",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.2, volume=1011),
+            Candle(high=100.2, low=95, open=100.2, close=96, volume=1012),
+            Candle(high=98, low=95, open=96, close=95, volume=1013),
+        ],
+        "candle": Candle(high=98, low=93, open=95, close=94, volume=1014),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "off_market_downtrend",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.2, volume=1011),
+            Candle(high=100.2, low=95, open=100.2, close=96, volume=1012),
+        ],
+        "expected_trend": [
+            Candle(high=98, low=95, open=96, close=95, volume=1013),
+            Candle(high=98, low=93, open=95, close=94, volume=1014),
+        ],
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(
+            action=Action.MONITOR, entry=100.35, sl=100.65, tp=94.35
+        ),
+        "expected_payload": Payload(direction=Direction.DOWN, sl=2, tp=3),
+        "expected_total": 6,
+    },
+    {
+        "name": "21. On_market -> off_market_uptrend. TP is reached",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=101.4, low=100.1, open=100.35, close=101, volume=1010),
+            Candle(high=101.3, low=100.5, open=101, close=100.95, volume=1011),
+            Candle(high=104, low=100.8, open=100.95, close=103.5, volume=1012),
+            Candle(high=104, low=103, open=103.5, close=104, volume=1013),
+        ],
+        "candle": Candle(high=106.5, low=103, open=104, close=105, volume=1014),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "off_market_uptrend",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=101.4, low=100.1, open=100.35, close=101, volume=1010),
+            Candle(high=101.3, low=100.5, open=101, close=100.95, volume=1011),
+            Candle(high=104, low=100.8, open=100.95, close=103.5, volume=1012),
+        ],
+        "expected_trend": [
+            Candle(high=104, low=103, open=103.5, close=104, volume=1013),
+            Candle(high=106.5, low=103, open=104, close=105, volume=1014),
+        ],
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(
+            action=Action.MONITOR, entry=100.35, sl=100.05, tp=106.35
+        ),
+        "expected_payload": Payload(direction=Direction.UP, tp=3.0, sl=0.5),
+        "expected_total": 6,
+    },
+    {
+        "name": "22. On_market -> TP is reached -> off_market_uptrend -> Trend ended",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=101.4, low=100.1, open=100.35, close=101, volume=1010),
+            Candle(high=101.3, low=100.5, open=101, close=100.95, volume=1011),
+            Candle(high=104, low=100.8, open=100.95, close=103.5, volume=1012),
+            Candle(high=104, low=103, open=103.5, close=104, volume=1013),
+            Candle(high=106.5, low=103, open=104, close=105, volume=1014),
+            Candle(high=108.5, low=104.8, open=105, close=107, volume=1015),
+        ],
+        "candle": Candle(high=109, low=106, open=107, close=106.5, volume=1016),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "off_market_uptrend",
+            "off_market_cooldown",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.UP,
+                    sl=0.5,
+                    tp=11.5,
+                ),
+            )
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 6,
+    },
+    {
+        "name": "23. On_market -> TP is reached -> off_market_downtrend -> Trend ended",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.5, low=100.1, open=100.35, close=100.4, volume=1010),
+            Candle(high=100.5, low=98.1, open=100.4, close=98.2, volume=1011),
+            Candle(high=98.5, low=98, open=98.2, close=98.3, volume=1011),
+            Candle(high=98.6, low=96.2, open=98.3, close=96.3, volume=1012),
+            Candle(high=96.6, low=96.2, open=96.3, close=96.5, volume=1013),
+            Candle(high=96.7, low=95.5, open=96.5, close=95.7, volume=1014),
+            Candle(high=96, low=93.5, open=95.7, close=93.7, volume=1015),
+            Candle(high=94, low=92.5, open=93.7, close=92.7, volume=1016),
+        ],
+        "candle": Candle(high=95.5, low=92.5, open=92.7, close=93, volume=1017),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "off_market_downtrend",
+            "off_market_cooldown",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.DOWN,
+                    sl=0.20000000000000284,
+                    tp=10.0,
+                ),
+            )
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 6,
+    },
+    {
+        "name": "24. On_market -> on_market_downtrend -> SL -> Off_market_cooldown -> off_market_uptrend",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(high=100.65, low=99.6, open=100.05, close=99.7, volume=1012),
+            Candle(high=100.2, low=99.5, open=99.7, close=100.15, volume=1013),
+            Candle(high=100.2, low=98, open=100.15, close=99, volume=1014),
+            Candle(high=100.2, low=98, open=99, close=100, volume=1015),
+        ],
+        "candle": Candle(high=101, low=99, open=100, close=100.5, volume=1016),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "on_market_downtrend",
+            "off_market_cooldown",
+            "off_market_uptrend",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(3),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(2),
+        ],
+        "expected_pre": [
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(
+                high=100.65,
+                low=99.6,
+                open=100.05,
+                close=99.7,
+                volume=1012,
+                is_sl_triggered=True,
+            ),
+            Candle(high=100.2, low=99.5, open=99.7, close=100.15, volume=1013),
+            Candle(high=100.2, low=98, open=100.15, close=99, volume=1014),
+        ],
+        "expected_trend": [
+            Candle(high=100.2, low=98, open=99, close=100, volume=1015),
+            Candle(high=101, low=99, open=100, close=100.5, volume=1016),
+        ],
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 8,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UP, sl=1, tp=2),
+        "expected_total": -0.3,
+    },
+    {
+        "name": "25. On_market -> on_market_downtrend -> TP -> off_market_downtrend -> significant -> Off_market_cooldown -> off_market_uptrend",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(high=100.1, low=98, open=100.05, close=98.5, volume=1012),
+            Candle(high=99, low=95.5, open=98.5, close=96, volume=1013),
+            Candle(high=97, low=93, open=96, close=94.5, volume=1014),
+            Candle(high=95, low=92, open=94.5, close=94, volume=1015),
+            Candle(high=95, low=92, open=94, close=93, volume=1016),
+            Candle(high=94, low=92.5, open=93, close=93.5, volume=1017),
+        ],
+        "candle": Candle(high=95, low=93, open=93.5, close=94.5, volume=1018),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "on_market_downtrend",
+            "off_market_downtrend",
+            "off_market_cooldown",
+            "off_market_uptrend",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=12, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.DOWN,
+                    sl=0.5,
+                    tp=12.5,
+                ),
+            )
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(high=100.1, low=98, open=100.05, close=98.5, volume=1012),
+            Candle(high=99, low=95.5, open=98.5, close=96, volume=1013),
+            Candle(high=97, low=93, open=96, close=94.5, volume=1014),
+            Candle(high=95, low=92, open=94.5, close=94, volume=1015),
+            Candle(high=95, low=92, open=94, close=93, volume=1016),
+        ],
+        "expected_trend": [
+            Candle(high=94, low=92.5, open=93, close=93.5, volume=1017),
+            Candle(high=95, low=93, open=93.5, close=94.5, volume=1018),
+        ],
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 11,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UP, sl=0.5, tp=2),
+        "expected_total": 6,
+    },
+    {
+        "name": "26. On_market -> on_market_downtrend -> TP -> off_market_downtrend -> not significant -> Off_market_cooldown -> off_market_uptrend",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(high=100.1, low=98, open=100.05, close=98.5, volume=1012),
+            Candle(high=99, low=95.5, open=98.5, close=96, volume=1013),
+            Candle(high=97, low=93, open=96, close=94.5, volume=1014),
+            Candle(high=95, low=92, open=94.5, close=94, volume=1015),
+            Candle(high=95, low=92, open=94, close=93, volume=1016),
+            Candle(high=94, low=92.5, open=93, close=93.5, volume=1017),
+        ],
+        "candle": Candle(high=95, low=93, open=93.5, close=94.5, volume=1018),
+        "avg_candle_len": 5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "on_market_downtrend",
+            "off_market_downtrend",
+            "off_market_cooldown",
+            "off_market_uptrend",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(3),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(2),
+        ],
+        "expected_pre": [
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(high=100.1, low=98, open=100.05, close=98.5, volume=1012),
+            Candle(high=99, low=95.5, open=98.5, close=96, volume=1013),
+            Candle(high=97, low=93, open=96, close=94.5, volume=1014),
+            Candle(high=95, low=92, open=94.5, close=94, volume=1015),
+            Candle(high=95, low=92, open=94, close=93, volume=1016),
+        ],
+        "expected_trend": [
+            Candle(high=94, low=92.5, open=93, close=93.5, volume=1017),
+            Candle(high=95, low=93, open=93.5, close=94.5, volume=1018),
+        ],
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 11,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UP, sl=0.5, tp=2),
+        "expected_total": 6,
+    },
+    {
+        "name": "27. On_market_downtrend -> SL -> Off_market_cooldown -> off_market_uptrend. Cooldown counter continues to decrease",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(high=100.65, low=99.6, open=100.05, close=99.7, volume=1012),
+            Candle(high=100.2, low=99.5, open=99.7, close=100.15, volume=1013),
+            Candle(high=100.2, low=98, open=100.15, close=99, volume=1014),
+            Candle(high=100.2, low=98, open=99, close=100, volume=1015),
+            Candle(high=101, low=99, open=100, close=100.5, volume=1016),
+        ],
+        "candle": Candle(high=102, low=100, open=100.5, close=101.5, volume=1016),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "on_market_downtrend",
+            "off_market_cooldown",
+            "off_market_uptrend",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(3),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(2),
+        ],
+        "expected_pre": [
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1010),
+            Candle(high=100.3, low=100, open=100.15, close=100.05, volume=1011),
+            Candle(
+                high=100.65,
+                low=99.6,
+                open=100.05,
+                close=99.7,
+                volume=1012,
+                is_sl_triggered=True,
+            ),
+            Candle(high=100.2, low=99.5, open=99.7, close=100.15, volume=1013),
+            Candle(high=100.2, low=98, open=100.15, close=99, volume=1014),
+        ],
+        "expected_trend": [
+            Candle(high=100.2, low=98, open=99, close=100, volume=1015),
+            Candle(high=101, low=99, open=100, close=100.5, volume=1016),
+            Candle(high=102, low=100, open=100.5, close=101.5, volume=1016),
+        ],
+        "expected_is_sl_triggered": False,
+        "expected_cooldown_counter": 7,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UP, sl=1, tp=3),
+        "expected_total": -0.3,
+    },
+    {
+        "name": "28. On_market_downtrend candle stopping trend. Trend is not significant.",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1001),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1002),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1003),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1004),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1005),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1006),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1007),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1008),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1009),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1010),
+            Candle(high=100.4, low=100.1, open=100.35, close=100.15, volume=1011),
+            Candle(high=100.3, low=100, open=100.25, close=100.05, volume=1012),
+            Candle(high=100.2, low=99.6, open=100.05, close=99, volume=1013),
+            Candle(high=100.1, low=97.5, open=99.5, close=98.5, volume=1014),
+            Candle(high=99, low=97.5, open=98.5, close=98, volume=1015),
+            Candle(high=98.5, low=97, open=98, close=97.5, volume=1016),
+        ],
+        "candle": Candle(high=98.5, low=97, open=97.5, close=98, volume=1017),
+        "avg_candle_len": 5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "on_market_downtrend",
+            "off_market_cooldown",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(2),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 2.35,
+    },
+    {
+        "name": "29. On_market -> On_market_downtrend -> TP -> Off_market_downtrend -> Trend end. Trend is significant",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1000),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1000),
+            Candle(high=100.4, low=99, open=100.35, close=100, volume=1000),
+            Candle(high=100.3, low=97, open=100, close=98, volume=1000),
+            Candle(high=100.2, low=95.5, open=98, close=97, volume=1000),
+            Candle(high=98, low=95.6, open=97, close=96, volume=1000),
+            Candle(high=97, low=94.5, open=96, close=95, volume=1000),
+            Candle(high=96, low=93.5, open=95, close=94, volume=1000),
+        ],
+        "candle": Candle(high=96, low=93.5, open=94, close=95, volume=1000),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "on_market_downtrend",
+            "off_market_downtrend",
+            "off_market_cooldown",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.DOWN,
+                    sl=1,
+                    tp=8.5,
+                ),
+            )
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 6,
+    },
+    {
+        "name": "30. On_market -> On_market_uptrend -> TP -> Off_market_uptrend -> Trend end. Trend is significant",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.35, volume=1009),
+            Candle(high=100.6, low=100.3, open=100.35, close=100.5, volume=1010),
+            Candle(high=100.7, low=100.4, open=100.5, close=100.6, volume=1011),
+            Candle(high=100.8, low=100.5, open=100.6, close=100.7, volume=1012),
+            Candle(high=102, low=100.5, open=100.7, close=101.6, volume=1013),
+            Candle(high=106, low=101, open=101.6, close=105.5, volume=1014),
+            Candle(high=107, low=105, open=105.5, close=106.5, volume=1015),
+        ],
+        "candle": Candle(high=107, low=105, open=106.5, close=106.3, volume=1016),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "on_market_uptrend",
+            "off_market_uptrend",
+            "off_market_cooldown",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.UP, sl=0.5999999999999943, tp=11.400000000000006
+                ),
+            )
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_cooldown_counter": 12,
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 12,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 6,
+    },
+    {
+        "name": "31. Off_market. No sufficient vector disbalance",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.4, open=100.48, close=100.42, volume=1009),
+            Candle(high=100.6, low=100.4, open=100.42, close=100.5, volume=1010),
+        ],
+        "candle": Candle(high=100.5, low=100.4, open=100.48, close=100.45, volume=1011),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "off_market",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(3),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(3),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(2),
+        ],
+        "expected_cooldown_counter": 0,
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_order": Order(action=Action.NONE, entry=0, sl=0, tp=0),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 0,
+    },
+    {
+        "name": "32. Off_market -> on_market -> no trend candles",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.8, low=100.4, open=100.48, close=100.7, volume=1009),
+            Candle(high=100.75, low=100.6, open=100.7, close=100.65, volume=1010),
+            Candle(high=100.8, low=100.7, open=100.65, close=100.75, volume=1011),
+            Candle(high=100.7, low=100.6, open=100.75, close=100.65, volume=1012),
+        ],
+        "candle": Candle(high=100.8, low=100.7, open=100.65, close=100.75, volume=1013),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+        ],
+        "expected_cooldown_counter": 0,
+        "expected_pre": [
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.8, low=100.4, open=100.48, close=100.7, volume=1009),
+        ],
+        "expected_trend": [
+            Candle(high=100.75, low=100.6, open=100.7, close=100.65, volume=1010),
+            Candle(high=100.8, low=100.7, open=100.65, close=100.75, volume=1011),
+            Candle(high=100.7, low=100.6, open=100.75, close=100.65, volume=1012),
+            Candle(high=100.8, low=100.7, open=100.65, close=100.75, volume=1013),
+        ],
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.BUY, entry=100.7, sl=100.4, tp=106.7),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 0,
+    },
+    {
+        "name": "33. Off_market -> off_market_uptrend",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.4, open=100.48, close=100.45, volume=1007),
+            Candle(high=100.7, low=100.4, open=100.45, close=100.55, volume=1008),
+            Candle(high=100.8, low=100.6, open=100.55, close=100.58, volume=1009),
+            Candle(high=100.7, low=100.5, open=100.58, close=100.65, volume=1010),
+            Candle(high=100.8, low=100.55, open=100.65, close=100.75, volume=1011),
+            Candle(high=100.9, low=100.7, open=100.75, close=100.85, volume=1012),
+        ],
+        "candle": Candle(high=101, low=100.8, open=100.85, close=100.95, volume=1013),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "off_market_uptrend",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+        ],
+        "expected_pre": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.4, open=100.48, close=100.45, volume=1007),
+        ],
+        "expected_trend": [
+            Candle(high=100.7, low=100.4, open=100.45, close=100.55, volume=1008),
+            Candle(high=100.8, low=100.6, open=100.55, close=100.58, volume=1009),
+            Candle(high=100.7, low=100.5, open=100.58, close=100.65, volume=1010),
+            Candle(high=100.8, low=100.55, open=100.65, close=100.75, volume=1011),
+            Candle(high=100.9, low=100.7, open=100.75, close=100.85, volume=1012),
+            Candle(high=101, low=100.8, open=100.85, close=100.95, volume=1013),
+        ],
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UP, sl=0.05, tp=0.55),
+        "expected_total": 0,
+    },
+    {
+        "name": "34. Off_market -> off_market_downtrend",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.6, low=100.4, open=100.58, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.38, volume=1009),
+            Candle(high=100.4, low=100.2, open=100.38, close=100.28, volume=1010),
+            Candle(high=100.3, low=100.1, open=100.28, close=100.18, volume=1011),
+            Candle(high=100.2, low=100, open=100.18, close=100.08, volume=1012),
+            Candle(high=100.1, low=99.9, open=100.08, close=99.98, volume=1013),
+        ],
+        "candle": Candle(high=100, low=99.8, open=99.98, close=99.88, volume=1014),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "off_market_downtrend",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+        ],
+        "expected_pre": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+        ],
+        "expected_trend": [
+            Candle(high=100.6, low=100.4, open=100.58, close=100.48, volume=1008),
+            Candle(high=100.5, low=100.3, open=100.48, close=100.38, volume=1009),
+            Candle(high=100.4, low=100.2, open=100.38, close=100.28, volume=1010),
+            Candle(high=100.3, low=100.1, open=100.28, close=100.18, volume=1011),
+            Candle(high=100.2, low=100, open=100.18, close=100.08, volume=1012),
+            Candle(high=100.1, low=99.9, open=100.08, close=99.98, volume=1013),
+            Candle(high=100, low=99.8, open=99.98, close=99.88, volume=1014),
+        ],
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.DOWN, sl=0.02, tp=0.78),
+        "expected_total": 0,
+    },
+    {
+        "name": "35. Off_market_uptrend. Candle stopping trend. Trend is significant",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.6, low=100.3, open=100.48, close=100.58, volume=1009),
+            Candle(high=100.7, low=100.5, open=100.58, close=100.68, volume=1010),
+            Candle(high=100.8, low=100.6, open=100.68, close=100.78, volume=1011),
+            Candle(high=101, low=100.7, open=100.78, close=100.9, volume=1012),
+            Candle(high=102, low=100.8, open=100.9, close=101.9, volume=1013),
+            Candle(high=104, low=101.8, open=101.9, close=103.95, volume=1014),
+            Candle(high=106, low=103.5, open=103.95, close=105.5, volume=1015),
+        ],
+        "candle": Candle(high=106, low=105, open=105.5, close=105.4, volume=1016),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "off_market_uptrend",
+            "off_market",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.UP, sl=0.15000000000000568, tp=5.549999999999997
+                ),
+            )
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=12, segment=Segment)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_cooldown_counter": 0,
+        "expected_total": 0,
+    },
+    {
+        "name": "36. Off_market_uptrend. Candle stopping trend. Trend is not significant",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1000),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1001),
+            Candle(high=100.3, low=100.2, open=100.45, close=100.48, volume=1002),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1003),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1004),
+            Candle(high=100.4, low=100.3, open=100.55, close=100.58, volume=1005),
+            Candle(high=100.7, low=100.6, open=100.45, close=100.48, volume=1006),
+            Candle(high=100.6, low=100.5, open=100.55, close=100.58, volume=1007),
+            Candle(high=100.5, low=100.4, open=100.45, close=100.48, volume=1008),
+            Candle(high=100.8, low=100.7, open=100.55, close=100.58, volume=1009),
+            Candle(high=100.8, low=100.7, open=100.58, close=100.65, volume=1010),
+            Candle(high=100.7, low=100.6, open=100.65, close=100.68, volume=1011),
+            Candle(high=101, low=100.7, open=100.68, close=100.9, volume=1012),
+            Candle(high=102, low=100.8, open=100.9, close=101.9, volume=1013),
+            Candle(high=103, low=101.8, open=101.9, close=102.5, volume=1014),
+            Candle(high=104, low=103.3, open=102.5, close=103.5, volume=1015),
+        ],
+        "candle": Candle(high=104, low=103.3, open=103.5, close=103.3, volume=1016),
+        "avg_candle_len": 1.5,
+        "expected_states": [
+            "not_ready",
+            "off_market_uptrend",
+            "off_market",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_cooldown_counter": 0,
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_total": 0,
+    },
+    {
+        "name": "37. Real candle batch 1. on_market -> SL-> off_market_cooldown <-> off_market trend (several times)",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(open=65152.0, high=65237.1, low=65144.7, close=65218.1, volume=1000),
+            Candle(open=65218.1, high=65218.1, low=65160.0, close=65198.0, volume=1001),
+            Candle(open=65152.0, high=65237.1, low=65144.7, close=65218.1, volume=1002),
+            Candle(open=65218.1, high=65218.1, low=65160.0, close=65198.0, volume=1003),
+            Candle(open=65198.0, high=65198.0, low=65090.0, close=65137.3, volume=1004),
+            Candle(open=65137.3, high=65147.4, low=65104.0, close=65104.0, volume=1005),
+            Candle(open=65104.0, high=65129.2, low=65094.3, close=65129.2, volume=1006),
+            Candle(open=65129.2, high=65197.4, low=65129.2, close=65197.4, volume=1007),
+            Candle(open=65197.4, high=65223.9, low=65171.0, close=65210.0, volume=1008),
+            Candle(
+                open=65210.0, high=65210.0, low=65106.4, close=65134.5, volume=1009
+            ),  # + vector id=11 UP
+            Candle(
+                open=65134.5, high=65134.5, low=65092.7, close=65115.0, volume=1010
+            ),  # SL - vector id=11 UP
+            Candle(open=65115.0, high=65140.0, low=65092.0, close=65140.0, volume=1011),
+            Candle(open=65140.0, high=65150.0, low=65132.2, close=65132.2, volume=1012),
+            Candle(open=65132.2, high=65152.7, low=65126.7, close=65152.7, volume=1013),
+            Candle(open=65152.7, high=65219.5, low=65152.7, close=65190.0, volume=1014),
+            # off_market_uptrend
+            Candle(
+                open=65190.0, high=65190.0, low=65149.2, close=65149.2, volume=1015
+            ),  # + vector id=11 UP
+            Candle(open=65149.2, high=65185.1, low=65148.0, close=65185.1, volume=1016),
+            Candle(
+                open=65185.1, high=65244.2, low=65185.1, close=65195.7, volume=1017
+            ),  # off_market_uptrend
+            Candle(
+                open=65195.7, high=65208.0, low=65181.3, close=65181.3, volume=1018
+            ),  # + vector id=12 UP
+            Candle(open=65181.3, high=65190.0, low=65139.7, close=65190.0, volume=1019),
+            Candle(open=65190.0, high=65194.2, low=65143.4, close=65143.4, volume=1020),
+            Candle(
+                open=65143.4, high=65144.2, low=65123.6, close=65123.6, volume=1021
+            ),  # off_market_downtrend
+            Candle(open=65123.7, high=65123.7, low=65070.9, close=65080.7, volume=1022),
+            Candle(
+                open=65080.7, high=65123.7, low=65080.7, close=65123.7, volume=1023
+            ),  # + vector id=13 DOWN
+            Candle(open=65123.7, high=65187.9, low=65123.6, close=65177.6, volume=1024),
+            # off_market_uptrend
+            Candle(open=65177.6, high=65177.6, low=65130.7, close=65156.5, volume=1025),
+        ],
+        "candle": Candle(
+            open=65190.0, high=65190.0, low=65149.2, close=65149.2, volume=1026
+        ),
+        "avg_candle_len": 40,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "off_market_cooldown",
+            "off_market_uptrend",
+            "off_market_cooldown",
+            "off_market_uptrend",
+            "off_market_cooldown",
+            "off_market_downtrend",
+            "off_market_cooldown",
+            "off_market_uptrend",
+            "off_market_cooldown",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(4),
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=12, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.UP, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.DOWN, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.UP, tp=5, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=11)
+            .and_return(None)
+            .times(3),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=12)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.DOWN, sl=4.19999999999709, tp=119.09999999999854
+                ),
+            )
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_cooldown_counter": 11,
+        "expected_total": -0.3,
+    },
+    {
+        "name": "38. Real candle batch 2. on_market -> TP -> off_market_uptrend -> off_market_cooldown <-> off_market trend (several times)",
+        "last_id": 10,
+        "neighbor_limit": 6,
+        "initial_candles": [
+            Candle(open=65152.0, high=65237.1, low=65144.7, close=65218.1, volume=1000),
+            Candle(open=65218.1, high=65218.1, low=65160.0, close=65198.0, volume=1001),
+            Candle(open=65152.0, high=65237.1, low=65144.7, close=65218.1, volume=1002),
+            Candle(open=65218.1, high=65218.1, low=65160.0, close=65198.0, volume=1003),
+            Candle(open=65198.0, high=65198.0, low=65090.0, close=65137.3, volume=1004),
+            Candle(open=65137.3, high=65147.4, low=65104.0, close=65104.0, volume=1005),
+            Candle(open=65104.0, high=65129.2, low=65094.3, close=65129.2, volume=1006),
+            Candle(open=65129.2, high=65197.4, low=65129.2, close=65197.4, volume=1007),
+            Candle(open=65197.4, high=65223.9, low=65171.0, close=65210.0, volume=1008),
+            Candle(
+                open=65210.0, high=65210.0, low=65106.4, close=65134.5, volume=1009
+            ),  # + vector id=11 DOWN
+            Candle(open=65134.5, high=65134.5, low=65092.7, close=65115.0, volume=1010),
+            # TP -> off_market_downtrend
+            Candle(open=65115.0, high=65120.0, low=65092.0, close=65100.0, volume=1011),
+            Candle(open=65100.0, high=65110.0, low=65032.2, close=65052.2, volume=1012),
+            Candle(
+                open=65132.2, high=65152.7, low=65126.7, close=65152.7, volume=1013
+            ),  # + vector id=12 DOWN
+            Candle(open=65152.7, high=65219.5, low=65152.7, close=65190.0, volume=1014),
+            # off_market_uptrend
+            Candle(
+                open=65190.0, high=65190.0, low=65149.2, close=65149.2, volume=1015
+            ),  # + vector id=13 UP
+            Candle(open=65149.2, high=65185.1, low=65148.0, close=65185.1, volume=1016),
+            Candle(open=65185.1, high=65244.2, low=65185.1, close=65195.7, volume=1017),
+            # off_market_uptrend
+            Candle(
+                open=65195.7, high=65208.0, low=65181.3, close=65181.3, volume=1018
+            ),  # + vector id=14 UP
+            Candle(open=65181.3, high=65190.0, low=65139.7, close=65190.0, volume=1019),
+            Candle(open=65190.0, high=65194.2, low=65143.4, close=65143.4, volume=1020),
+            Candle(open=65143.4, high=65144.2, low=65123.6, close=65123.6, volume=1021),
+            # off_market_downtrend
+            Candle(open=65123.7, high=65123.7, low=65070.9, close=65080.7, volume=1022),
+            Candle(
+                open=65080.7, high=65123.7, low=65080.7, close=65123.7, volume=1023
+            ),  # + vector id=14 DOWN
+            Candle(open=65123.7, high=65187.9, low=65123.6, close=65177.6, volume=1024),
+            Candle(open=65177.6, high=65177.6, low=65130.7, close=65156.5, volume=1025),
+        ],
+        "candle": Candle(
+            open=65190.0, high=65190.0, low=65149.2, close=65149.2, volume=1026
+        ),
+        "avg_candle_len": 40,
+        "expected_states": [
+            "not_ready",
+            "on_market",
+            "off_market_cooldown",
+            "off_market_downtrend",
+            "off_market_cooldown",
+            "off_market_uptrend",
+            "off_market_cooldown",
+            "off_market_uptrend",
+            "off_market_cooldown",
+            "off_market_downtrend",
+            "off_market_cooldown",
+            "off_market_uptrend",
+            "off_market_cooldown",
+        ],
+        "expectations": [
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=11, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=12, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=13, segment=Segment)
+            .and_return(None)
+            .times(3),
+            lambda repo: repo.should_receive("upsert")
+            .with_args(id=14, segment=Segment)
+            .and_return(None)
+            .times(1),
+            lambda repo: repo.should_receive("neighbors")
+            .with_args(id=11, limit=6)
+            .and_return(
+                [
+                    NearestNeighbor(
+                        id=7,
+                        payload=Payload(direction=Direction.DOWN, tp=30, sl=0.3),
+                    ),
+                    NearestNeighbor(
+                        id=8,
+                        payload=Payload(direction=Direction.DOWN, tp=5, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=9,
+                        payload=Payload(direction=Direction.DOWN, tp=7, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=10,
+                        payload=Payload(direction=Direction.UP, tp=8, sl=0.6),
+                    ),
+                    NearestNeighbor(
+                        id=6,
+                        payload=Payload(direction=Direction.UP, tp=6, sl=0.5),
+                    ),
+                    NearestNeighbor(
+                        id=5,
+                        payload=Payload(direction=Direction.DOWN, tp=6, sl=0.5),
+                    ),
+                ]
+            )
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=11,
+                payload=Payload(
+                    direction=Direction.DOWN, sl=0.3000000000029104, tp=30.0
+                ),
+            )
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=12,
+                payload=Payload(
+                    direction=Direction.DOWN, sl=18.19999999999709, tp=65237.8
+                ),
+            )
+            .times(1),
+            lambda repo: repo.should_receive("update_payload")
+            .with_args(
+                id=13,
+                payload=Payload(
+                    direction=Direction.DOWN, sl=4.19999999999709, tp=119.09999999999854
+                ),
+            )
+            .times(1),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=13)
+            .and_return(None)
+            .times(2),
+            lambda repo: repo.should_receive("delete_vector")
+            .with_args(id=14)
+            .and_return(None)
+            .times(1),
+        ],
+        "expected_pre": [],
+        "expected_trend": [],
+        "expected_order": Order(action=Action.NONE, entry=-1, sl=-1, tp=-1),
+        "expected_payload": Payload(direction=Direction.UNKNOWN),
+        "expected_cooldown_counter": 11,
+        "expected_total": 30.0,
+    },
+]
+
+
+@pytest.mark.parametrize(
+    "case", handle_test_cases, ids=[c["name"] for c in handle_test_cases]
+)
+def test_trade_engine_FSM(case):
+    repo = cast(Repository, flexmock())
+    plotter = Plotter("data/candles/BTCUSDT/output")
+
+    for setup in case.get("expectations", []):
+        setup(repo)
+
+    reversal_order_operator = ReversalOrderOperator()
+    reversal_payload_operator = ReversalPayloadOperator()
+    window_operator = WindowOperatorImpl(maxlen_window=11, ttl_days=180)
+    counter_operator = CounterOperatorImpl(
+        last_id=case["last_id"],
+    )
+    parameters_store = ParametersStoreImpl(
+        neighbor_limit=case["neighbor_limit"], vector_ttl=120
+    )
+
+    fsm = TradeEngineFSM(
+        repository=repo,
+        order_operator=reversal_order_operator,
+        payload_operator=reversal_payload_operator,
+        window_operator=window_operator,
+        counter_operator=counter_operator,
+        parameters_store=parameters_store,
+    )
+
+    states = []
+    num = 0
+    for c in case["initial_candles"]:
+        output = fsm.handle_first(c)
+        # if len(output.report.trend) > 0:
+        #    plotter.plot(
+        #        candles=output.report.trend,
+        #        order=output.report.order,
+        #        folder_name="",
+        #        file_name=str(num),
+        #        reason=output.report.reason,
+        #    )
+        #    num += 1
+        #
+        #    fsm.internal.clear_report()
+        #
+        add(states, fsm.current_state.id)
+
+    output = fsm.handle_first(case["candle"])
+    # if len(output.report.trend) > 0:
+    #    plotter.plot(
+    #        candles=output.report.trend,
+    #        order=output.report.order,
+    #        folder_name="",
+    #        file_name=str(num),
+    #        reason=output.report.reason,
+    #    )
+    #
+    #    fsm.internal.clear_report()
+    #
+    add(states, fsm.current_state.id)
+
+    # Assertions
+
+    assert states == case["expected_states"]
+
+    assert list(fsm.internal.pre) == case["expected_pre"]
+    assert list(fsm.internal.trend) == case["expected_trend"]
+    assert fsm.internal.cooldown_counter == case["expected_cooldown_counter"]
+
+    assert fsm.internal.order.action == case["expected_order"].action
+    assert round(fsm.internal.order.entry, 2) == round(case["expected_order"].entry, 2)
+    assert round(fsm.internal.order.sl, 2) == round(case["expected_order"].sl, 2)
+    assert round(fsm.internal.order.tp, 2) == round(case["expected_order"].tp, 2)
+
+    assert fsm.internal.payload.direction == case["expected_payload"].direction
+    assert round(fsm.internal.payload.tp, 2) == round(case["expected_payload"].tp, 2)
+    assert round(fsm.internal.payload.sl, 2) == round(case["expected_payload"].sl, 2)
+
+    assert round(fsm.internal.total, 2) == round(case["expected_total"], 2)
+
+
+def add(states: List[str], state: str) -> None:
+    if len(states) == 0 or (len(states) > 0 and states[-1] != state):
+        states.append(state)
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #
+        #

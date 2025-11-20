@@ -1,0 +1,1 @@
+{"initial_version":23573,"version":24137,"config":{"vector_data":{"":{"size":24,"distance":"Cosine","storage_type":"InRamChunkedMmap","index":{"type":"plain","options":{}},"quantization_config":null}},"payload_storage_type":{"type":"mmap"}}}
